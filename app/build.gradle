@@ -16,8 +16,8 @@ android {
         //    降到 28 后私有目录恢复可执行，这套内嵌 proot 才跑得动。
         //    代价：Play 商店不认（我们本来也不上架），个别新 API 用不了。
         targetSdk 28
-        versionCode 26
-        versionName "2.5.4"
+        versionCode 27
+        versionName "2.5.5"
         ndk {
             abiFilters 'arm64-v8a'
         }

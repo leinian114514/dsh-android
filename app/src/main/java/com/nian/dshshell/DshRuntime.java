@@ -212,6 +212,7 @@ public final class DshRuntime {
         }
         writeUsbInfo(log);
         ensureRipgrep(log);
+        ensureSharp(log);
     }
 
     /**
@@ -236,22 +237,66 @@ public final class DshRuntime {
      * 失败不阻塞启动 —— 只是 grep/glob 继续报错，别的工具照常。
      */
     private void ensureRipgrep(LogSink log) {
-        File marker = new File(ctx.getFilesDir(), ".ripgrep-v16");
+        extractAssetBin("rg.bin", ".ripgrep-v16",
+                "dsh/node_modules/@vscode/ripgrep-android-arm64/bin/rg", log);
+    }
+
+    /**
+     * 释放 sharp 的 **WebAssembly 版**。
+     *
+     * ## 为什么必须自带
+     * sharp 在 Android 上加载不出来：它的 `dist/libvips.cjs` 用
+     * `${process.platform}${libc}-${process.arch}` 拼运行时平台名，Android 上是
+     * **`android-arm64`**，而 `dist/sharp.cjs` 的 switch 里根本没有这个分支。
+     * 报错：`Could not load the "sharp" module using the android-arm64 runtime`。
+     *
+     * ## 为什么是 wasm
+     * sharp 官方给「不支持的平台」留了两条后路，第二条就是无条件的：
+     * ```js
+     * if (!sharp) { sharp = require("@img/sharp-wasm32/sharp.node"); }
+     * ```
+     * 它**不看平台名**，只要 node_modules 里有 `@img/sharp-wasm32` 就加载。
+     * 所以这里带的是 `@img/sharp-wasm32@0.35.5`（和 DSH 用的 sharp 主包同版本），
+     * 外加它的两代依赖：`@emnapi/runtime` 和 `tslib`。
+     *
+     * 实测（Android 16 / arm64）：`sharp 0.35.5` + `libvips 8.18.7`，
+     * 能真的编出一张 PNG 再读回元数据。
+     *
+     * 注意：wasm 版**比原生慢不少**，看图、解码、缩放够用；批量重处理就别指望它。
+     */
+    private void ensureSharp(LogSink log) {
+        extractAssetBin("sharp.bin", ".sharp-wasm-0.35.5", null, log);
+    }
+
+    /**
+     * 把 assets 里的某个 `.bin`（gzip 过的 tar）解到私有目录，并写标记避免重复解。
+     *
+     * 包里存的都是**相对 filesDir 的路径**（`dsh/node_modules/...`、`runtime/lib/...`），
+     * 所以一次 `TarGz.extract(tar, filesDir)` 就能同时落到好几个目标目录，
+     * 不用解两遍、也不用记两份目标。
+     *
+     * @param execRelPath 解完要置 755 的相对路径；没有传 null
+     */
+    private void extractAssetBin(String assetName, String markerName, String execRelPath, LogSink log) {
+        File marker = new File(ctx.getFilesDir(), markerName);
         if (marker.isFile()) return;
-        File tar = new File(ctx.getCacheDir(), "rg.bin");
+        File tar = new File(ctx.getCacheDir(), assetName);
         try {
-            copyAsset("rg.bin", tar);
+            copyAsset(assetName, tar);
             int n = TarGz.extract(tar, ctx.getFilesDir());
-            File rg = new File(dshRoot(), "node_modules/@vscode/ripgrep-android-arm64/bin/rg");
-            if (!rg.setExecutable(true, false)) {
-                android.util.Log.w("DSHSHELL", "rg 置可执行失败：" + rg);
+            if (execRelPath != null) {
+                File f = new File(ctx.getFilesDir(), execRelPath);
+                if (!f.setExecutable(true, false)) {
+                    android.util.Log.w("DSHSHELL", execRelPath + " 置可执行失败");
+                }
             }
             if (marker.createNewFile() && log != null) {
-                log.line("ripgrep 已释放（" + n + " 项）");
+                log.line(assetName + " 已释放（" + n + " 项）");
             }
         } catch (Throwable t) {
-            android.util.Log.w("DSHSHELL", "释放 ripgrep 失败: " + t);
-            if (log != null) log.line("释放 ripgrep 失败：" + t);
+            // 补不上不阻塞启动：缺 rg 只是 grep/glob 报错，缺 sharp 只是 read_image 报错
+            android.util.Log.w("DSHSHELL", "释放 " + assetName + " 失败: " + t);
+            if (log != null) log.line("释放 " + assetName + " 失败：" + t);
         } finally {
             tar.delete();
         }
