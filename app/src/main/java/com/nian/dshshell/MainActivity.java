@@ -1,7 +1,10 @@
 package com.nian.dshshell;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -264,6 +267,7 @@ public class MainActivity extends Activity {
                 WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        registerUsbWatcher();
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -854,11 +858,77 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
+    /** 外接存储监听器；null 表示没注册成功（不影响主流程）。 */
+    private BroadcastReceiver usbWatcher;
+
+    /**
+     * 监听外接存储的挂载 / 卸载，插上 U 盘就立刻刷新清单。
+     *
+     * ## 为什么用动态广播
+     * · `StorageManager.registerListener()` 是 @SystemApi，普通 app 调不了
+     * · `ACTION_MEDIA_*` 从 Android 7 起限制的是**静态**注册的隐式广播，
+     *   代码里动态注册（registerReceiver）不受这条限制
+     *
+     * ## 为什么还额外听 USB 广播
+     * MEDIA_MOUNTED 只在**分区真正挂好**之后才发；有些设备（尤其相机、MTP 设备）
+     * 根本不挂载分区，只有 USB_DEVICE_ATTACHED。两条都听着，哪种插上都能触发重扫。
+     *
+     * 重扫失败不影响任何东西 —— 这份清单纯粹是给 AI 的提示文件。
+     */
+    private void registerUsbWatcher() {
+        if (usbWatcher != null) return;
+        usbWatcher = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                // 广播到的这一刻分区可能还没就绪，等 800ms 再扫
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(MainActivity.this::refreshUsbList, 800);
+            }
+        };
+        try {
+            IntentFilter media = new IntentFilter();
+            media.addAction(Intent.ACTION_MEDIA_MOUNTED);
+            media.addAction(Intent.ACTION_MEDIA_UNMOUNTED);
+            media.addAction(Intent.ACTION_MEDIA_REMOVED);
+            media.addAction(Intent.ACTION_MEDIA_EJECT);
+            media.addDataScheme("file");
+            registerReceiver(usbWatcher, media);
+
+            IntentFilter usb = new IntentFilter();
+            usb.addAction("android.hardware.usb.action.USB_DEVICE_ATTACHED");
+            usb.addAction("android.hardware.usb.action.USB_DEVICE_DETACHED");
+            registerReceiver(usbWatcher, usb);
+        } catch (Throwable t) {
+            android.util.Log.w("DSHSHELL", "注册外接存储监听失败: " + t);
+            usbWatcher = null;
+        }
+    }
+
+    /** 插拔外接设备时重扫一次清单。写入入口只有 DshRuntime.writeUsbInfo() 一处。 */
+    private void refreshUsbList() {
+        DshRuntime rt = runtime;
+        if (rt == null) return;
+        try {
+            rt.writeUsbInfo();
+        } catch (Throwable t) {
+            android.util.Log.w("DSHSHELL", "刷新 USB 清单失败: " + t);
+        }
+    }
+
     @Override
     protected void onDestroy() {
         // ⚠️ 顺序很重要：先立旗，再拆 web。
         // 反过来的话，boot 线程有可能正好在这两步之间拿到一个「非 null 但已 destroy」的 web。
         destroyed = true;
+        // 反注册必须在 super.onDestroy 之前，否则 Activity 泄漏（系统会报 leaked IntentReceiver）
+        if (usbWatcher != null) {
+            try {
+                unregisterReceiver(usbWatcher);
+            } catch (Throwable ignored) {
+                // 没注册成功时走到这里也正常
+            }
+            usbWatcher = null;
+        }
         if (web != null) {
             web.loadUrl("about:blank");
             web.destroy();

@@ -210,6 +210,41 @@ public final class DshRuntime {
             sanitizePatches(nm, log);
             relocateRuntimeDeps(log);
         }
+        writeUsbInfo(log);
+    }
+
+    /**
+     * 刷新 USB 相关的两份清单，DSH 里的 AI 一 `cat` 就知道现在插了什么。
+     *
+     * 两份分开是因为它们是**两条独立的通道**，别混：
+     * · `usb-volumes.json` —— 存储卷（U 盘 / 移动硬盘 / 读卡器），走文件系统
+     * · `usb-devices.json` —— USB 主机侧枚举到的设备（串口 / 自制板子 / 相机），走 USB 协议
+     *
+     * 一个 U 盘会同时出现在两边；而一块单片机板子只会出现在 devices 里。
+     *
+     * 这是**唯一**的写入入口 —— MainActivity 的插拔广播和启动流程都调这里，
+     * 免得两处各写一份、字段慢慢长歪。
+     * 失败不影响启动，这就是给 AI 的提示文件。
+     */
+    public void writeUsbInfo() {
+        writeUsbInfo(null);
+    }
+
+    private void writeUsbInfo(LogSink log) {
+        File home = homeDir();
+        try {
+            writeText(new File(home, UsbVolumes.FILE_NAME), UsbVolumes.scanJson(ctx));
+            writeText(new File(home, UsbDevices.FILE_NAME), UsbDevices.scanJson(ctx));
+            if (log != null) log.line("USB 清单已刷新（存储卷 + 主机侧设备）");
+        } catch (Throwable t) {
+            android.util.Log.w("DSHSHELL", "写 USB 清单失败: " + t);
+        }
+    }
+
+    private static void writeText(File f, String text) throws IOException {
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(f), StandardCharsets.UTF_8)) {
+            w.write(text);
+        }
     }
 
     /**
