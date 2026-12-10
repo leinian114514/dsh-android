@@ -1,4 +1,4 @@
-package com.kovak.dshshell;
+package com.nian.dshshell;
 
 import android.content.pm.PackageManager;
 import android.util.Log;

@@ -14,13 +14,19 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
     <!--
-      读写其他应用的私有数据目录用的。
-      MANAGE_EXTERNAL_STORAGE = 设置里那个「所有文件访问权限」，不开的话
-      Android 11+ 连 /sdcard/Android/data/<别的包>/ 都进不去，改存档无从谈起。
-      旧的 READ/WRITE 两个只为兼容 Android 10 及以下（那里没有 MANAGE 这个开关）。
+      存储权限说明 —— 这里**故意不申请** MANAGE_EXTERNAL_STORAGE（「所有文件访问」）。
+
+      1) 它解决不了真正的问题。Android 11+ 的 Scoped Storage 下，
+         /sdcard/Android/data/<别的包>/ 和 obb/ 对任何第三方 app 都不可读，
+         拿着「所有文件访问」也是 Permission denied。真正的通道是 Shizuku 的
+         shell 身份（uid 2000 带 ext_data_rw），见 ShizukuExec 的类注释。
+      2) 它会挡住安装。实测在定制 ROM 上，带这个权限的包会被安装器判成
+         「涉及敏感权限」，首次安装直接变成「取消安装 / 搜索相关应用」，
+         连安装按钮都不出现；去掉这一行，同一个包名立刻安装成功。
+
+      保留下面两个旧权限只为兼容 Android 10 及以下（那边还没有 Scoped Storage）。
+      本 App 自己写的东西全在私有目录（filesDir），不需要任何存储权限。
     -->
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"

@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace 'com.kovak.dshshell'
+    namespace 'com.nian.dshshell'
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.kovak.dshshell"
+        applicationId "com.nian.dshshell"
         minSdk 24
         // 🛑 targetSdk 必须是 28 及以下。
         //    Android 10 的 W^X 只对 targetSdk>=29 的 app 生效：那种 app 的 files/ 挂 noexec，
@@ -28,7 +28,7 @@ android {
             minifyEnabled false
             signingConfig signingConfigs.debug
             // 🛑 开源发布版**必须** debuggable false。
-            //    开着的后果：任何人有 adb 就能 `run-as com.kovak.dshshell` 进私有目录，
+            //    开着的后果：任何人有 adb 就能 `run-as com.nian.dshshell` 进私有目录，
             //    而里面存着 `.credentials.yaml`（API Key 明文）和整个 rootfs。
             //    开发期想进私有目录看 rootfs 解成什么样，装 debug 版（`./gradlew assembleDebug`）就行，
             //    debug buildType 天生 debuggable，不用动这里。

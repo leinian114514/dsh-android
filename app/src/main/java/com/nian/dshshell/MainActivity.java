@@ -1,11 +1,10 @@
-package com.kovak.dshshell;
+package com.nian.dshshell;
 
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.provider.Settings;
 import android.view.KeyEvent;
 import android.view.View;
@@ -273,7 +272,7 @@ public class MainActivity extends Activity {
         s.setDatabaseEnabled(true);
         // 🛑 审计 P1-3：这两个默认关掉。
         //    开着的话，只要页面里出现一个指向 file:///sdcard/... 或
-        //    file:///data/data/com.kovak.dshshell/... 的链接（或一次 XSS 改 location），
+        //    file:///data/data/com.nian.dshshell/... 的链接（或一次 XSS 改 location），
         //    WebView 就会把本机文件**显示**出来 —— 虽然 XHR 读不了，但看见就够了
         //    （token 文件、shared_prefs、/sdcard 下任意用户文件）。
         //    本 App 的所有页面都来自 http://127.0.0.1，不需要 file/content 访问。
@@ -746,7 +745,6 @@ public class MainActivity extends Activity {
     }
 
     private static final int REQ_OVERLAY = 1001;
-    private static final int REQ_ALL_FILES = 1002;
 
     /**
      * 开/关悬浮球。
@@ -775,31 +773,13 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        // 「所有文件访问」只在 Android 11+ 存在；缺了不挡悬浮球，但改存档会失败
-        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
-            // 🛑 审计 P1-2：原来这里只弹一句「长按音量上键那边可去开」，但那边根本没入口 ——
-            //    `askAllFiles()` 定义了却零调用点，用户按提示操作永远进不了设置页，
-            //    改存档功能实际不可达。这里直接把他带去授权页。
-            toast("提示：还没给「所有文件访问」，改游戏存档会失败（这就带你去开）");
-            askAllFiles();
-        }
+        // 注：这里原先会检查并引导开「所有文件访问」(MANAGE_EXTERNAL_STORAGE)。
+        // 现在不需要了 —— 见 <uses-permission> 附近的说明：第三方 app 拿了这个权限
+        // 也进不了 /sdcard/Android/data/，真正的通道是 Shizuku。
         Intent it = new Intent(this, FloatingService.class);
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(it);
         else startService(it);
         toast("悬浮球已开启：拖到边上，点一下展开 DSH");
-    }
-
-    /** 引导去开「所有文件访问权限」（读写别的应用私有目录需要）。 */
-    private void askAllFiles() {
-        if (Build.VERSION.SDK_INT < 30) return;
-        if (Environment.isExternalStorageManager()) return;
-        try {
-            startActivityForResult(new Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:" + getPackageName())), REQ_ALL_FILES);
-        } catch (Exception e) {
-            android.util.Log.w("DSHSHELL", "askAllFiles: " + e);
-        }
     }
 
     private void toast(String s) {
@@ -823,10 +803,6 @@ public class MainActivity extends Activity {
                 maybeStartFloating();
             } else {
                 toast("没拿到悬浮窗权限");
-            }
-        } else if (requestCode == REQ_ALL_FILES) {
-            if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
-                toast("已允许所有文件访问");
             }
         }
     }
