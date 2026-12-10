@@ -42,7 +42,7 @@
 ### 1. 克隆
 
 ```bash
-git clone https://github.com/<你的GitHub用户名>/dsh-android.git
+git clone https://github.com/leinian114514/dsh-android.git
 cd dsh-android
 ```
 
@@ -62,7 +62,7 @@ cd dsh-android
 
 ```bash
 # 把 Release 里的三个文件放到对应位置
-python tools/prepare-assets.py --from-release <你的GitHub用户名>/dsh-android v1.0.0
+python tools/prepare-assets.py --from-release leinian114514/dsh-android v2.5.1
 ```
 
 > **为什么都叫 `.bin`？** aapt2 打包时会自动解压 `*.gz` 资源，用 `.bin` 后缀能避免它被提前拆开。
