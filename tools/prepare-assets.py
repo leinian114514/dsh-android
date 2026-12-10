@@ -35,6 +35,15 @@ import sys
 import urllib.error
 import urllib.request
 
+# Windows 的控制台默认走 GBK，脚本里那些 ✓ ✗ ▶ 会直接 UnicodeEncodeError 把
+# 整个下载过程打断（在还没开始下载的时候）。统一把两个流切成 UTF-8；
+# reconfigure 是 3.7+ 才有的，没有就退回去让 errors='replace' 兜住。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+
 # 资源清单：Release 里的文件名 -> 仓库内的落地路径 + 期望大小（字节，用于校验）
 ASSETS = [
     ('pkg-dsh.bin', 'app/src/main/assets/pkg-dsh.bin', 169859118),
