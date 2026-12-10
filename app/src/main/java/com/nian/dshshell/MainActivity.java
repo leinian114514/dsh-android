@@ -268,6 +268,8 @@ public class MainActivity extends Activity {
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         registerUsbWatcher();
+        ensureStoragePermission();
+        maybeAskPhotoTree();
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -808,6 +810,22 @@ public class MainActivity extends Activity {
             } else {
                 toast("没拿到悬浮窗权限");
             }
+            return;
+        }
+        // 相册目录选择器回来了：把授权的树 URI 永久记住，然后跑一次同步
+        if (requestCode == REQ_SAF && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri tree = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(tree,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                getSharedPreferences(PhotoBridge.PREF_NAME, MODE_PRIVATE).edit()
+                        .putString(PhotoBridge.PREF_TREE, tree.toString()).apply();
+                android.util.Log.i("DSHSHELL", "相册目录已授权: " + tree);
+                toast("相册目录已授权");
+                refreshPhotos();
+            } catch (Throwable t) {
+                android.util.Log.w("DSHSHELL", "保存相册目录授权失败: " + t);
+            }
         }
     }
 
@@ -860,6 +878,73 @@ public class MainActivity extends Activity {
 
     /** 外接存储监听器；null 表示没注册成功（不影响主流程）。 */
     private BroadcastReceiver usbWatcher;
+
+    /** 申请相册访问权限用的 requestCode。 */
+    private static final int REQ_MEDIA = 4211;
+
+    /** 拉系统文件选择器选相册目录用的 requestCode。 */
+    private static final int REQ_SAF = 4212;
+
+    /**
+     * 第一次启动时弹一次「选相册目录」。
+     *
+     * 为什么非得让人点一次：Android 16 上 targetSdk 28 的 app 拿不到 MediaStore
+     * （权限 granted 但查询 0 行），直接读 /sdcard 是 EACCES ——
+     * SAF 是唯一不按 targetSdk 区别对待的存储通道，而它必须由用户选一次目录。
+     * 选完 `takePersistableUriPermission`，之后每次启动都能自己遍历，不用再点。
+     */
+    private void maybeAskPhotoTree() {
+        if (PhotoBridge.savedTree(this) != null) return;
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            try {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                startActivityForResult(i, REQ_SAF);
+            } catch (Throwable t) {
+                android.util.Log.w("DSHSHELL", "拉起相册目录选择器失败: " + t);
+            }
+        }, 6000);
+    }
+
+
+    /** 后台线程跑一次相册同步，别阻塞 UI。 */
+    private void refreshPhotos() {
+        DshRuntime rt = runtime;
+        if (rt == null) return;
+        new Thread(() -> {
+            try {
+                int n = PhotoBridge.sync(MainActivity.this, rt.homeDir());
+                android.util.Log.i("DSHSHELL", "相册桥：复制 " + n + " 张");
+            } catch (Throwable t) {
+                android.util.Log.w("DSHSHELL", "相册桥失败: " + t);
+            }
+        }, "photo-bridge").start();
+    }
+
+    /**
+     * 申请相册访问权限。
+     *
+     * Android 13+ 用 `READ_MEDIA_IMAGES`，12 及以下用 `READ_EXTERNAL_STORAGE`。
+     * **注意 Manifest 里那条 READ_EXTERNAL_STORAGE 带 `maxSdkVersion=32`**，
+     * 所以 API 33+ 上它整条被忽略 —— 必须走 READ_MEDIA_IMAGES，否则一条权限都没有
+     * （实测 Android 16 上 node 读 /sdcard 直接 EACCES）。
+     *
+     * 用户拒绝也无所谓：只是相册桥拿不到图，别的功能不受影响。
+     */
+    private void ensureStoragePermission() {
+        try {
+            String perm = Build.VERSION.SDK_INT >= 33
+                    ? "android.permission.READ_MEDIA_IMAGES"
+                    : android.Manifest.permission.READ_EXTERNAL_STORAGE;
+            boolean granted = checkSelfPermission(perm)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (!granted) requestPermissions(new String[]{perm}, REQ_MEDIA);
+        } catch (Throwable t) {
+            android.util.Log.w("DSHSHELL", "申请相册权限失败: " + t);
+        }
+    }
 
     /**
      * 监听外接存储的挂载 / 卸载，插上 U 盘就立刻刷新清单。

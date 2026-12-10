@@ -213,6 +213,7 @@ public final class DshRuntime {
         writeUsbInfo(log);
         ensureRipgrep(log);
         ensureSharp(log);
+        syncPhotos(log);
     }
 
     /**
@@ -266,6 +267,23 @@ public final class DshRuntime {
      */
     private void ensureSharp(LogSink log) {
         extractAssetBin("sharp.bin", ".sharp-wasm-0.35.5", null, log);
+    }
+
+    /**
+     * 把相册最近的照片搬进私有目录（见 {@link PhotoBridge}），失败不影响启动。
+     *
+     * 为什么放在启动流程而不是用的时候再做：DSH 里的 AI 没有"操作 app"的能力，
+     * 它只会按路径读文件。照片不提前落到私有目录，它永远读不到。
+     */
+    private void syncPhotos(LogSink log) {
+        try {
+            int n = PhotoBridge.sync(ctx, homeDir());
+            if (log != null && n > 0) {
+                log.line("相册桥：复制了 " + n + " 张新照片");
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("DSHSHELL", "相册桥失败: " + t);
+        }
     }
 
     /**

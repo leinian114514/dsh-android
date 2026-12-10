@@ -31,6 +31,17 @@
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
+    <!--
+      🛑 上面那两条 maxSdkVersion=32 的意思是「只在 API ≤ 32 上申请」。
+         在 Android 13+（API 33+）上它们**整条被忽略**，于是 app 一点存储权限都没有 ——
+         实测 Android 16 上 node 读 /sdcard/DCIM 直接 EACCES，pm grant 也静默失败。
+
+         所以这里补一条 API 33+ 的媒体权限。它只覆盖图片/视频/音频，不给全盘访问，
+         正是「让 AI 能看相册」需要的最小权限。
+         运行时申请在 MainActivity.ensureStoragePermission()。
+    -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
 
     <!--
       extractNativeLibs 必须是 true。
@@ -46,6 +57,7 @@
         android:hardwareAccelerated="true"
         android:extractNativeLibs="true"
         android:allowBackup="false"
+        android:requestLegacyExternalStorage="true"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
 
         <activity
