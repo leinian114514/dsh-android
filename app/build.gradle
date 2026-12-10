@@ -1,0 +1,81 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.kovak.dshshell'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.kovak.dshshell"
+        minSdk 24
+        // 🛑 targetSdk 必须是 28 及以下。
+        //    Android 10 的 W^X 只对 targetSdk>=29 的 app 生效：那种 app 的 files/ 挂 noexec，
+        //    proot 要把 rootfs 里的 node execve 起来就会被拒（报成
+        //    'execve("/opt/node/bin/node"): No such file or directory' + interpreter 找不到）。
+        //    降到 28 后私有目录恢复可执行，这套内嵌 proot 才跑得动。
+        //    代价：Play 商店不认（我们本来也不上架），个别新 API 用不了。
+        targetSdk 28
+        versionCode 23
+        versionName "2.5.1"
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+            // 🛑 开源发布版**必须** debuggable false。
+            //    开着的后果：任何人有 adb 就能 `run-as com.kovak.dshshell` 进私有目录，
+            //    而里面存着 `.credentials.yaml`（API Key 明文）和整个 rootfs。
+            //    开发期想进私有目录看 rootfs 解成什么样，装 debug 版（`./gradlew assembleDebug`）就行，
+            //    debug buildType 天生 debuggable，不用动这里。
+            debuggable false
+        }
+    }
+
+    // 🛑 .so 必须按老方式真实解压到 nativeLibraryDir。
+    //    Android 10+ 的 files/ 是 noexec，而 nativeLibraryDir 是唯一允许执行二进制的位置，
+    //    只有 .so 被解出来那儿才存在。用新的 mmap-in-place 方式会没有这个目录，
+    //    proot 直接起不来（报找不到 libproot.so）。
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    // 内嵌的 rootfs 已经是 gzip，别再让 aapt 压一遍 —— 既省编译时间，也避免解压两次。
+    androidResources {
+        noCompress 'gz'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // 🛑 AGP 8.x 起 buildConfig 默认不生成，而 MainActivity 里用 BuildConfig.DEBUG
+    //    来区分「调试功能要不要开」（WebView 调试通道 / 网页 console 转 logcat）。
+    //    不开这个开关会报「找不到符号: 变量 BuildConfig」。
+    buildFeatures {
+        buildConfig true
+    }
+
+    lint {
+        // targetSdk 28 是刻意的（见上面 defaultConfig 里的注释：Android 10+ 的 W^X 会让
+        // 私有目录 noexec，proot 里的 node 就 execve 不了）。这条检查是 Google Play 的
+        // 上架要求，本项目不上架，所以禁用，否则 release 构建会被 lint 直接判失败。
+        disable 'ExpiredTargetSdkVersion'
+    }
+}
+
+dependencies {
+    // Shizuku：让我们能以 shell 身份执行命令 —— 这是唯一能读 /sdcard/Android/data/<别的包>/
+    // 又不 root 的路。第三方 app 自己是进不去的（Android 11+ Scoped Storage，
+    // MANAGE_EXTERNAL_STORAGE 明确排除 Android/data 和 Android/obb）。
+    // provider 那个包是给 manifest 里的 ShizukuProvider 用的，和 api 版本必须一致。
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+}

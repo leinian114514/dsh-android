@@ -1,0 +1,58 @@
+# ============================================================
+# 大二进制资源 —— 不进 git，走 GitHub Release assets
+# 总计约 229 MB，克隆时用 tools/prepare-assets.py 自动拉取
+# 原因：GitHub 单文件上限 100 MB（pkg-dsh.bin 有 162 MB）；
+#      而且二进制进 git 历史会让仓库重到没人愿意克隆。
+# ============================================================
+
+# 162 MB：整个 DSH 的 node 运行时打包
+app/src/main/assets/pkg-dsh.bin
+# 18 MB：node 运行时依赖
+app/src/main/assets/runtime-lib.bin
+# 48 MB：bionic 版 node 主程序。
+# 它必须是 .so 后缀才能落在 nativeLibraryDir —— Android 只允许那个目录执行二进制。
+app/src/main/jniLibs/**/libnodebionic.so
+
+# ============================================================
+# 构建产物
+# ============================================================
+build/
+app/build/
+.gradle/
+.gradle-cache/
+*.apk
+*.aab
+*.ap_
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+# ⚠️ 注意保留 assets/rish_shizuku.dex（Shizuku 的 rish 执行器，Apache-2.0）
+*.dex
+!app/src/main/assets/rish_shizuku.dex
+captures/
+*.hprof
+
+# ============================================================
+# 本地环境（各人机器不同，不该进仓库）
+# ============================================================
+local.properties
+*.iml
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+node_modules/
+
+# ============================================================
+# 签名材料 —— 涉及密钥，绝对不能提交
+# ============================================================
+*.jks
+*.keystore
+*.p12
+keystore.properties
+signing.properties
+
+# ============================================================
+# 运行时产物（App 首次启动会解压出来，不是源码）
+# ============================================================
+app/src/main/assets/*.extracted

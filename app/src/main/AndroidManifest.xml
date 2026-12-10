@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- 悬浮球：叠在游戏/别的 app 上面 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 悬浮窗要长期存活，必须走前台 Service（Android 8+ 后台服务会被杀） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 截屏（MediaProjection 只要 FOREGROUND_SERVICE_MEDIA_PROJECTION 才能在前台跑） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
+    <!--
+      读写其他应用的私有数据目录用的。
+      MANAGE_EXTERNAL_STORAGE = 设置里那个「所有文件访问权限」，不开的话
+      Android 11+ 连 /sdcard/Android/data/<别的包>/ 都进不去，改存档无从谈起。
+      旧的 READ/WRITE 两个只为兼容 Android 10 及以下（那里没有 MANAGE 这个开关）。
+    -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+
+    <!--
+      extractNativeLibs 必须是 true。
+      Android 10 起 app 的 files/ 是 noexec，execve 会被直接拒；唯一允许执行二进制的
+      私有位置是 nativeLibraryDir（/data/app/.../lib/arm64），只有把 .so 从 APK 里
+      真实解出来才会有那个目录。设成 false 时 .so 直接从 APK mmap，那里是空的，
+      proot 就永远起不来。
+    -->
+    <application
+        android:label="DSH 手机版（非官方）"
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true"
+        android:hardwareAccelerated="true"
+        android:extractNativeLibs="true"
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          Shizuku 的 ContentProvider。
+          没有它，Shizuku.newProcess / checkSelfPermission 全部拿不到 binder，
+          表现是「装也装了、服务也在跑，但就是连不上」。
+          permission 那条是 Shizuku 官方要求，别删。
+        -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!--
+          悬浮球常驻服务。specialUse 是 Android 14 起对「不属于其它明确类型」的前台服务
+          要求的类型；不声明的话 startForeground 直接抛异常。
+        -->
+        <service
+            android:name=".FloatingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|mediaProjection">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating assistant overlay" />
+        </service>
+    </application>
+</manifest>
