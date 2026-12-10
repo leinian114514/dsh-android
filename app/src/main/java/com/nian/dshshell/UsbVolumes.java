@@ -62,9 +62,13 @@ public final class UsbVolumes {
                 o.put("removable", v.isRemovable());
                 o.put("emulated", v.isEmulated());
                 // app 身份能不能真列出内容。只是参考值，真读的人是 shell。
+                //
+                // 🛑 只对**外接**卷做这件事。内部存储（emulated）的根目录可能有几千项，
+                //    而这个函数挂在启动路径上（ensurePatches），list() 一次就是几秒的冷启动。
+                //    内部存储能不能读从来不是问题，没必要为了报个条目数去付这个代价。
                 boolean readable = false;
                 int count = 0;
-                if (path != null && isMounted(v)) {
+                if (path != null && isMounted(v) && !v.isEmulated()) {
                     File f = new File(path);
                     try {
                         String[] kids = f.list();
@@ -97,7 +101,8 @@ public final class UsbVolumes {
             root.put("note",
                     "removable=true 且 state=mounted 的就是插着的外接设备。"
                     + "path 就是它的挂载点，shell 身份（rish）直接 ls/cat/cp 即可。"
-                    + "appReadable=false 不代表读不了 —— 读文件的是 shell 不是 app。");
+                    + "appReadable=false 不代表读不了 —— 读文件的是 shell 不是 app。"
+                    + "emulated=true 的是手机内部存储，不统计 entries（那是 0，不是读不了）。");
             return root.toString(2);
         } catch (Throwable t) {
             return "{\"volumes\":[],\"count\":0,\"error\":\"序列化失败\"}";
