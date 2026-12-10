@@ -211,6 +211,50 @@ public final class DshRuntime {
             relocateRuntimeDeps(log);
         }
         writeUsbInfo(log);
+        ensureRipgrep(log);
+    }
+
+    /**
+     * 释放 ripgrep（rg 二进制 + libpcre2-8.so + 平台包 package.json）。
+     *
+     * ## 为什么必须自己带
+     * DSH 的 `grep` / `glob` 走 `@vscode/ripgrep`，它按
+     * `@vscode/ripgrep-${process.platform}-${arch}` 去 require 平台包。
+     * **Android 上的 node 报的 platform 是 `android`（不是 `linux`，也不是 Termux 那种）**，
+     * 所以包名必须是 `@vscode/ripgrep-android-arm64` —— 而 npm 上**根本没有**这个平台的
+     * 预编译包。缺了它就只剩一句 `ripgrep launch failed`，grep/glob 全废。
+     *
+     * ## 东西哪来的
+     * 二进制取自 Termux 的 `ripgrep_16.0.0_aarch64.deb`（bionic 编译，aarch64）。
+     * 它是**动态链接**的，缺 `libpcre2-8.so` —— 所以 bin 旁边那份不是摆设，
+     * 库必须落在 `files/runtime/lib/`，正好是 `start()` 已经设好的 LD_LIBRARY_PATH。
+     *
+     * ## 为什么解到 filesDir
+     * 包里存的是相对路径 `dsh/node_modules/...` 和 `runtime/lib/...`，
+     * 一次 `TarGz.extract` 就同时落到位，不用解两遍、也不用记两份目标目录。
+     *
+     * 失败不阻塞启动 —— 只是 grep/glob 继续报错，别的工具照常。
+     */
+    private void ensureRipgrep(LogSink log) {
+        File marker = new File(ctx.getFilesDir(), ".ripgrep-v16");
+        if (marker.isFile()) return;
+        File tar = new File(ctx.getCacheDir(), "rg.bin");
+        try {
+            copyAsset("rg.bin", tar);
+            int n = TarGz.extract(tar, ctx.getFilesDir());
+            File rg = new File(dshRoot(), "node_modules/@vscode/ripgrep-android-arm64/bin/rg");
+            if (!rg.setExecutable(true, false)) {
+                android.util.Log.w("DSHSHELL", "rg 置可执行失败：" + rg);
+            }
+            if (marker.createNewFile() && log != null) {
+                log.line("ripgrep 已释放（" + n + " 项）");
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("DSHSHELL", "释放 ripgrep 失败: " + t);
+            if (log != null) log.line("释放 ripgrep 失败：" + t);
+        } finally {
+            tar.delete();
+        }
     }
 
     /**
