@@ -15,6 +15,8 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 内嵌运行时：把 APK 里带的 bionic node + dsh 解到私有目录，然后直接把 node 拉起来。
@@ -29,6 +31,16 @@ import java.util.List;
 public final class DshRuntime {
 
     public static final int PORT = 3080;
+
+    /**
+     * 这个 app 用过的旧包名（还有历史上以 Termux 形态跑的时候那个）。
+     *
+     * 为什么要留一张表：插件配置（`cordis.patch.yml` 和插件自己的 json）里会写死
+     * 绝对路径 `/data/user/0/<包名>/files/...`。包名一改，这些路径不会自己失效成
+     * 报错，而是**静默指向空处** —— 插件加载成功、日志干净、功能全废。
+     * 装插件目录的时候还会把旧路径再带回来一次，所以每次启动都要过一遍。
+     */
+    private static final String[] LEGACY_PKGS = { "com.kovak.dshshell", "com.termux" };
 
     /** dsh 里那个 native addon 的替代实现：只实现 cordis-plugin-loader 用到的那一个入口。 */
     private static final String JS_REQUIRE_BUILTIN =
@@ -427,6 +439,7 @@ public final class DshRuntime {
         File cache = new File(ctx.getFilesDir(), "cache");
         cache.mkdirs();
         File home = homeDir();
+        String pkg = ctx.getPackageName();
         int fixed = 0;
         File[] dirs = nodeModules.listFiles();
         if (dirs == null) return;
@@ -436,13 +449,68 @@ public final class DshRuntime {
             String s = readAll(yml);
             if (s == null) continue;
             String before = s;
-            // 日志类：任何盘符下的 xxx.log 都挪到 cache 下，重名加前缀避免撞车
-            s = s.replaceAll("'[A-Za-z]:[^']*?(\\w+)\\.log'", "'" + cache.getAbsolutePath() + "/$1.log'");
-            // 记忆库
-            s = s.replaceAll("'[A-Za-z]:[^']*?\\.dsh-memory[^']*'", "'" + home.getAbsolutePath() + "/.dsh-memory'");
-            s = s.replaceAll("'[A-Za-z]:[^']*?memory\\.db'", "'" + home.getAbsolutePath() + "/.dsh-memory/memory.db'");
+
+            // ① 先把历史包名换掉，这一步必须在路径重写之前。
+            //
+            //    改包名（com.kovak.dshshell → com.nian.dshshell）之后，插件配置里写死的
+            //    `/data/user/0/<旧包名>/...` **没有任何东西会自动更新** —— 插件照常加载、
+            //    日志一句错都不报，读的那个文件从头到尾不存在。dsh-armor 就是这么静默
+            //    死掉的：promptPath 指着旧包名，破甲装了等于没装。
+            //    重推一遍插件目录也会把这个旧路径带回来，所以每次启动都得扫。
+            for (String oldPkg : LEGACY_PKGS) {
+                s = s.replaceAll("/data/(?:user/0|data)/" + Pattern.quote(oldPkg),
+                        Matcher.quoteReplacement("/data/user/0/" + pkg));
+            }
+
+            // ②-1 键名锚定：这些键的语义固定，值不管是盘符 `D:\...` 还是 Unix 路径
+            //      `/data/...`，一律换成手机上的对应位置。
+            //
+            //      比「认值的形状」可靠：值被换过一次之后形状就变了（盘符 → 绝对路径），
+            //      而键名永远不变。上一版的四个正则只看形状，于是 `projectCoreRoot`
+            //      和 `workspace` 从头到尾没被处理过 —— 项目核心在手机上是个空目录。
+            String h = Matcher.quoteReplacement(home.getAbsolutePath());
+            String[][] keyMap = {
+                    { "dataRoot",        h + "/.dsh-memory" },
+                    { "projectCoreRoot", h + "/_项目核心" },
+                    { "memPath",         h + "/.dsh-memory/memory.db" },
+                    { "workspace",       h },
+                    { "promptPath",      h + "/prompt-inject.md" },
+            };
+            for (String[] kv : keyMap) {
+                s = s.replaceAll("(?m)^(\\s*" + kv[0] + ":\\s*)'[^']*'", "$1'" + kv[1] + "'");
+            }
+
+            // ②-2 兜底：没有键名可依的路径，按「值的形状」认。
+            //      两种写法都要认 —— Windows 盘符 `C:\...` 和 Unix 绝对路径 `/data/...`。
+            //      原来的正则只写 `[A-Za-z]:`，所以换完包名之后剩下的路径一个都修不到。
+            //      盘符后面要求跟斜杠，免得把 `key:value.log` 这种当成路径。
+            String abs = "(?:[A-Za-z]:[\\\\/]|/)";
+            // replacement 里的 $1 要留给正则组，只把路径本体转义掉
+            String c = Matcher.quoteReplacement(cache.getAbsolutePath());
+
+            // 日志类：任何路径下的 xxx.log 都挪到 cache 下。
+            //
+            // 🛑 文件名**必须**带插件名做前缀：这些插件的日志几乎全叫 debug.log，
+            //    只按原名搬到 cache 下的话，六七个插件会写进同一个文件 ——
+            //    日志互相覆盖，出问题时分不清是谁说的话。
+            //    （上一版注释写的是"重名加前缀避免撞车"，但 `(\w+)` 抓的是**文件名**、
+            //      不是目录名，所以前缀从来没加上过，全都落到 cache/debug.log 了。）
+            String plugName = Matcher.quoteReplacement(dir.getName());
+            s = s.replaceAll("'" + abs + "[^']*?(\\w+)\\.log'",
+                    "'" + c + "/" + plugName + ".$1.log'");
+
+            // 记忆库。分两条写，**不能**用一条 `\.dsh-memory[^']*`：
+            // 那个 `[^']*` 是贪婪的，遇到 `/.dsh-memory/memory.db` 会把整串截成目录，
+            // 后面配了 dbPath 的插件就会拿目录当文件打开。
+            s = s.replaceAll("'" + abs + "[^']*?\\.dsh-memory(/[^']*)'", "'" + h + "/.dsh-memory$1'");
+            s = s.replaceAll("'" + abs + "[^']*?\\.dsh-memory'", "'" + h + "/.dsh-memory'");
+
+            // 项目核心目录（键名之外的出现形式）
+            s = s.replaceAll("'" + abs + "[^']*?_项目核心(/[^']*)?'", "'" + h + "/_项目核心$1'");
+
             // prompt 注入文件
-            s = s.replaceAll("'[A-Za-z]:[^']*?prompt-inject\\.md'", "'" + home.getAbsolutePath() + "/prompt-inject.md'");
+            s = s.replaceAll("'" + abs + "[^']*?prompt-inject\\.md'", "'" + h + "/prompt-inject.md'");
+
             if (!s.equals(before)) {
                 try (Writer w = new OutputStreamWriter(new FileOutputStream(yml), StandardCharsets.UTF_8)) {
                     w.write(s);
@@ -452,9 +520,10 @@ public final class DshRuntime {
                     continue;
                 }
                 fixed++;
+                if (log != null) log.line("修路径 " + dir.getName());
             }
         }
-        if (fixed > 0) log.line("已改写 " + fixed + " 个插件的路径配置");
+        if (fixed > 0 && log != null) log.line("已改写 " + fixed + " 个插件的路径配置");
     }
 
     /** 用内嵌 node 跑 dsh。appArgs 是 dsh 自己的参数（不含 node / --expose-internals / bin.js）。 */
