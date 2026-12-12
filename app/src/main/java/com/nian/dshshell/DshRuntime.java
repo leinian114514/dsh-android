@@ -136,8 +136,29 @@ public final class DshRuntime {
         return new File(dshRoot(), "node_modules/@deepseek-ai/dsh/lib/bin.js");
     }
 
+    /**
+     * 解压的进程级互斥。
+     *
+     * 🛑 为什么必须有：`launchMode` 是 `singleTask`，但用户按返回键退出再点图标进来，
+     * 就是一个**新的 Activity 实例 + 新的 boot 线程**，而旧线程在 `onDestroy` 之后
+     * 照样跑完。两个线程同时进 `ensureExtracted` 会撞三处：
+     *   ① `copyAsset` 用同名 `FileOutputStream` 交叠写同一个 tar → 解出来是坏包；
+     *   ② B 的 `deleteRecursive(home/.dsh)` 把 A 正在解的配置删掉；
+     *   ③ 谁先跑完谁写 marker → 之后永远跳过解压，配置残缺却再也修不回来。
+     * ③ 是最狠的：用户只能去系统设置清应用数据（会话一起没）。
+     *
+     * 用 static 锁是因为两个 Activity 在**同一个进程**里，实例锁管不住。
+     */
+    private static final Object EXTRACT_LOCK = new Object();
+
     /** 首次启动解压；已经解过就跳过。 */
     public void ensureExtracted(LogSink log) throws IOException {
+        synchronized (EXTRACT_LOCK) {
+            ensureExtractedLocked(log);
+        }
+    }
+
+    private void ensureExtractedLocked(LogSink log) throws IOException {
         if (marker().isFile()) {
             log.line("运行时已就绪，跳过解压");
             ensurePatches(log);
@@ -148,7 +169,9 @@ public final class DshRuntime {
 
         long t0 = System.currentTimeMillis();
         log.line("解压运行时库…");
-        File libTar = new File(ctx.getCacheDir(), "bionic-lib.tar.gz");
+        // 🛑 临时文件名必须唯一：两个线程用同一个名字会交叠写，解出来是坏 tar。
+        //    而且上一次异常退出留下的半截文件不该被复用。
+        File libTar = tempTar("bionic-lib");
         // 资源名不叫 *.gz 是有原因的：aapt2 会把 .gz 资源自己解开再塞进 APK，
         // 届时里面只剩一个 .tar、路径对不上，运行时永远打不开。
         copyAsset("runtime-lib.bin", libTar);
@@ -157,7 +180,7 @@ public final class DshRuntime {
         if (!libTar.delete()) android.util.Log.w("DSHSHELL", "lib tar 删不掉");
 
         log.line("解压 dsh（119 MB，约 1~3 分钟，别退出）…");
-        File dshTar = new File(ctx.getCacheDir(), "pkg-dsh.tar.gz");
+        File dshTar = tempTar("pkg-dsh");
         copyAsset("pkg-dsh.bin", dshTar);
         if (!dshRoot().mkdirs() && !dshRoot().isDirectory()) throw new IOException("建 dsh 目录失败");
         int n2 = TarGz.extract(dshTar, dshRoot());
@@ -165,7 +188,7 @@ public final class DshRuntime {
 
         // ~/.dsh：dsh 启动 --profile web 必须有 profiles/web，光有 node_modules 起不来
         log.line("解压 dsh 配置（profiles / 插件 / 记忆 / 凭据）…");
-        File homeTar = new File(ctx.getCacheDir(), "dshhome.tar.gz");
+        File homeTar = tempTar("dshhome");
         copyAsset("dshhome.bin", homeTar);
         // 先清掉旧的：上一次打进来的可能是 proot 的 .l2s 符号链接，
         // 直接往里写会顺着链接写到不存在的路径上去。
@@ -179,7 +202,13 @@ public final class DshRuntime {
         copyAsset("cacert.pem", new File(ctx.getFilesDir(), "runtime/cacert.pem"));
         log.line("解压完成：库 " + n1 + " / dsh " + n2 + " / 配置 " + n3
                 + " 项，共 " + ((System.currentTimeMillis() - t0) / 1000) + " 秒");
+        // marker 只在这一步写：全部解压成功才认账。中途抛异常就留不下面具。
         if (!marker().createNewFile()) android.util.Log.w("DSHSHELL", "marker 写不进去");
+    }
+
+    /** 在 cache 目录造一个唯一名字的临时 tar，避开并发同名写。 */
+    private File tempTar(String tag) throws IOException {
+        return File.createTempFile(tag + "-", ".tar.gz", ctx.getCacheDir());
     }
 
     /**
@@ -439,12 +468,52 @@ public final class DshRuntime {
                 copyAsset("rish_shizuku.dex", dex);
                 copyAsset("rish", sh);
             }
+            // 🛑 包名必须跟实际 applicationId 一致，否则 Shizuku 拿 RISH_APPLICATION_ID
+            //    去查对应 uid，查不到/对不上就直接退出。
+            //    而 BASH_SHIM 是 `exec rish` —— 一旦走 rish 这条路，失败就等于 bash 全废，
+            //    而且是**授权成功之后**才废，最容易把人带偏（「明明提示授权了，怎么全报错」）。
+            // 2026-12-13 审计实测：assets/rish 里写死的是改名前的旧包名，两处各写一份必漏改。
+            // 这里每次启动都按 ctx.getPackageName() 校正一遍，assets 那份只当模板。
+            retargetRishPackage(sh, log);
             sh.setExecutable(true, false);
             // Android 14+ 必须不可写，否则 app_process 直接不干
             dex.setWritable(false, false);
-            log.line("rish 就绪（" + (need ? "已解出" : "复用旧的") + "）");
+            log.line("rish 就绪（" + (need ? "已解出" : "复用旧的") + "，包名 " + ctx.getPackageName() + "）");
         } catch (IOException e) {
             log.line("装 rish 失败：" + e);
+        }
+    }
+
+    /**
+     * 把 rish 里 `RISH_APPLICATION_ID="..."` 校正成实际包名。
+     *
+     * 为什么要每次启动都做：这个值写死在 `assets/rish` 里，而包名在 `build.gradle` 里。
+     * 两处各写一份，改名时**必漏一处** —— 2026-12-13 审计就是这么发现的：
+     * assets 里还是 `com.kovak.dshshell`，包名早改成 `com.nian.dshshell` 了。
+     * 改成运行时校正后，assets 里写什么都不会出事，真正生效的永远是 getPackageName()。
+     */
+    private void retargetRishPackage(File sh, LogSink log) {
+        if (!sh.isFile()) return;
+        try {
+            // ⚠️ 别用 java.nio.file.Files.readString —— 那是 Java 11 的 API，
+            //    Android 上压根没有；而且整个 java.nio.file 包都要 API 26，
+            //    本项目 minSdk 24，API 24/25 会直接 NoClassDefFoundError。
+            String txt = readAll(sh);
+            if (txt == null) {
+                log.line("读不出 rish，跳过包名校正");
+                return;
+            }
+            String want = "RISH_APPLICATION_ID=\"" + ctx.getPackageName() + "\"";
+            if (txt.contains(want)) return;   // 已经对了就别写盘
+            String out = txt.replaceAll("RISH_APPLICATION_ID=\"[^\"]*\"", want);
+            if (out.equals(txt)) {
+                log.line("rish 里没找到 RISH_APPLICATION_ID，跳过包名校正");
+                return;
+            }
+            writeText(sh, out);
+            log.line("rish 包名已校正为 " + ctx.getPackageName());
+        } catch (IOException e) {
+            log.line("校正 rish 包名失败：" + e);
         }
     }
 
@@ -700,9 +769,17 @@ public final class DshRuntime {
         // 证书也要指过去，否则 Node 的 TLS 用的是 Termux 那边的路径，连外网全失败
         pb.environment().put("SSL_CERT_FILE",
                 new File(ctx.getFilesDir(), "runtime/cacert.pem").getAbsolutePath());
-        // 实测这台网络里存在中间人（直连 https 报 SELF_SIGNED_CERT_IN_CHAIN，Termux 那套则连得上）。
-        // 本机自用场景下放行，否则 api.deepseek.com 一律连不上。
-        pb.environment().put("NODE_TLS_REJECT_UNAUTHORIZED", "0");
+        // 🛑 2026-12-13 审计 P1-1：这一行原本是**无条件**写死的，等于全局关掉 TLS 证书校验。
+        //    开发期那台机器的网络确实有中间人（直连 https 报 SELF_SIGNED_CERT_IN_CHAIN），
+        //    但这套 APK 是要给陌生人装的：他们连自己的 API Key、跑自己的对话，
+        //    全部走这条被降级的通道 —— 公共 Wi-Fi / 运营商侧 MITM 下 node 会安静地
+        //    接受伪造证书，用户毫无察觉。
+        //    正确做法是靠上面那个 SSL_CERT_FILE 正常校验；万一某台机器的网络确实需要
+        //    中间人证书，就把那张证书 append 进 cacert.pem，而不是把校验整个关掉。
+        //    调试期需要放宽时走 debug buildType，release 一律严格。
+        if (BuildConfig.DEBUG) {
+            pb.environment().put("NODE_TLS_REJECT_UNAUTHORIZED", "0");
+        }
         pb.environment().put("PATH", new File(ctx.getFilesDir(), "runtime/bin").getAbsolutePath()
                 + ":/system/bin:/system/xbin");
         pb.environment().put("TERM", "xterm-256color");
@@ -751,9 +828,32 @@ public final class DshRuntime {
     }
 
     public void stop() {
-        if (proc != null) {
-            proc.destroy();
-            proc = null;
+        Process p = proc;
+        proc = null;
+        if (p == null) return;
+        try {
+            // 🛑 2026-12-13 审计 P1-12：原来只有一句 `proc.destroy()`。
+            //    ① destroy() 只是**温和**请求，node 忙起来会不理；
+            //    ② 它发给的是直接子进程，node 里的 bash 工具再起的子 shell 接不到信号，
+            //       于是 App 关了、孤儿 shell 还在跑，继续占 CPU / 写文件。
+            //    Android 上拿不到 Process 的 pid（Java 9+ 的 pid() 这里没有），
+            //    杀不了整个进程组，所以至少要做到「先等、不退就强杀」，
+            //    别让一个卡住的 node 永久驻留。
+            p.destroy();
+            if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                android.util.Log.w("DSHSHELL", "node 3 秒没退，强杀");
+                p.destroyForcibly();
+                p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            try {
+                p.destroyForcibly();
+            } catch (Throwable ignored) {
+                // 已经死了
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("DSHSHELL", "stop 异常: " + t);
         }
     }
 
@@ -828,25 +928,66 @@ public final class DshRuntime {
         File dir = new File(homeDir(), ".dsh/storages");
         if (!dir.mkdirs() && !dir.isDirectory()) throw new IOException("建 storages 目录失败");
         File target = new File(dir, "workspace.json");
-        // 不能只看「文件在不在」：dshhome.bin 里那份是从 proot 环境搬来的，
-        // 指向 /root/A1、/root/B2 这种手机上不存在的路径，留着它界面就一直是
-        // 「选择一个工作区开始」。判据改成「路径指向的是不是我们造的那个真目录」。
+        // 🛑 判据绝不能用「文件里有没有我们造的那个 A1 路径」。
+        //    原来的写法要求 cur 必须含 `.../workspace/A1`，于是只要用户删掉默认的「手机」
+        //    工作区、或者把工作区改到别处，条件就不成立 ⇒ 整个 workspace.json 被全量覆盖：
+        //    global.workspaceIds / tables.workspaces（含每个工作区的 path/title/sessionIds）/
+        //    archivedSessionIds / pinnedSessionIds 全部回到出厂状态。
+        //    磁盘上的会话文件还在，但界面里一个都看不到 —— 用户会直接认为「聊天记录全没了」。
+        //    （2026-12-13 审计发现，触发路径不需要任何异常，正常用就会撞。）
+        //
+        // 🆕 现在的判据是「里面的工作区路径在手机上真的存在吗」：
+        //    · 读不出来（cur == null）→ 不碰。宁可让用户看到「选择工作区」，
+        //      也不能在不确定的情况下覆盖他全部索引。
+        //    · 只要有一个路径真实存在 → 用户在用了，放过（这时就算没有 defaultWorkspaceId
+        //      也交给 dsh 自己处理，它能在界面上选）。
+        //    · 全部指向不存在的路径（典型：dshhome.bin 里那份从 proot 环境搬来的 /root/A1）
+        //      → 这才是需要改写的场景。
         if (target.isFile()) {
             String cur = readAll(target);
-            // 两份证据都要满足才算「已经是我们的」：
-            //   path 指向我们造的目录，且带了 defaultWorkspaceId
-            // 少了后者界面就停在「选择一个工作区开始」（dsh 不知道默认开哪个）。
-            if (cur != null
-                    && cur.contains(ws.getAbsolutePath().replace("\\", "\\\\"))
-                    && cur.contains("\"defaultWorkspaceId\"")) {
+            if (cur == null) {
+                log.line("workspace.json 读不出来，保持原样不覆盖");
                 return;
             }
+            if (hasAnyRealWorkspacePath(cur)) return;
+            // 改写前留一份，万一判据还是偏了能手动捡回来
+            File bak = new File(dir, "workspace.json.bak");
+            try {
+                writeText(bak, cur);
+            } catch (IOException e) {
+                log.line("workspace.json 备份失败（继续改写）：" + e);
+            }
+            log.line("workspace.json 里的工作区路径全部不存在，改写为默认工作区（旧文件已存 .bak）");
         }
         try (Writer w = new OutputStreamWriter(
                 new FileOutputStream(target), StandardCharsets.UTF_8)) {
             w.write(json);
         }
         log.line("默认工作区就绪：" + ws.getAbsolutePath());
+    }
+
+    /**
+     * 粗略但够用：扫 JSON 里所有 `"path": "..."` 的值，只要有一个在磁盘上真实存在，
+     * 就认为「用户已经在用这份配置了」，绝不能覆盖。
+     *
+     * 为什么不用完整的 JSON 解析：这份文件的 schema 会随 dsh 版本变，我们只关心
+     * 「里面有没有一个能落地的工作区目录」。用正则更不容易因为一个不认识的新字段就
+     * 整体解析失败 —— 而**解析失败在这里是最危险的**：那会被误判成「该改写」，
+     * 直接把用户的全部工作区和会话索引覆盖掉。
+     */
+    private boolean hasAnyRealWorkspacePath(String json) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"path\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(json);
+        while (m.find()) {
+            String raw = m.group(1).replace("\\\\", "\\");
+            if (raw.isEmpty()) continue;
+            try {
+                if (new File(raw).exists()) return true;
+            } catch (Throwable ignored) {
+                // 路径串畸形（比如含 NUL）当它不存在，继续看下一个
+            }
+        }
+        return false;
     }
 
     /**
@@ -946,12 +1087,45 @@ public final class DshRuntime {
 
     /** 删目录树；遇到符号链接只删链接本身，不跟进去。 */
     private static void deleteRecursive(File f) {
-        if (f == null || !f.exists()) return;
+        if (f == null) return;
+        // 🛑 符号链接必须只删链接本身，绝不跟进去。
+        //    原来直接 `f.listFiles()` —— 它对**目录链接**会展开成目标目录的子项
+        //    （`File.listFiles()` 走 stat，不是 lstat），于是删一个链接就把目标目录里
+        //    的文件全删了。2026-12-13 审计实测：`root/link -> outside/` 之后
+        //    `deleteRecursive(root)`，`outside/important.txt` 被删掉了。
+        //    这个函数唯一的调用点是解压前清场（删 `home/.dsh`），而 `.dsh` 底下
+        //    真实存在 pnpm 的 `node_modules` 符号链接；用户也可能把目录链到 `/sdcard`。
+        //    一条 `../.dsh-memory` 链接就足够删到记忆库 —— 和 `.dsh` 是兄弟目录。
+        boolean isLink = isSymlink(f);
+        if (isLink) {
+            if (!f.delete()) android.util.Log.w("DSHSHELL", "删不掉链接 " + f);
+            return;
+        }
+        if (!f.exists()) return;
         File[] kids = f.listFiles();
         if (kids != null) {
             for (File k : kids) deleteRecursive(k);
         }
         if (!f.delete()) android.util.Log.w("DSHSHELL", "删不掉 " + f);
+    }
+
+    /**
+     * 判断是不是符号链接（**不跟随**）。
+     *
+     * ⚠️ 不能用 `java.nio.file.Files.isSymbolicLink` —— 整个 `java.nio.file` 包
+     * 要求 API 26，而本项目 minSdk 是 24；在 API 24/25 的设备上会直接
+     * `NoClassDefFoundError`，而且是在「删目录」这种最不该崩的地方崩。
+     * `Os.lstat` 从 API 21 就有，而且它本来就是 lstat —— 恰好是不跟随链接的那个语义。
+     */
+    private static boolean isSymlink(File f) {
+        try {
+            android.system.StructStat st = android.system.Os.lstat(f.getAbsolutePath());
+            return (st.st_mode & android.system.OsConstants.S_IFMT)
+                    == android.system.OsConstants.S_IFLNK;
+        } catch (Throwable t) {
+            // 拿不到状态就当不是链接：这个方向是「可能删得不够干净」，不是「删过界」
+            return false;
+        }
     }
 
     private void copyAsset(String asset, File dst) throws IOException {        try (InputStream in = ctx.getAssets().open(asset)) {

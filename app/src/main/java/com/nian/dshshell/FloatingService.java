@@ -232,8 +232,14 @@ public class FloatingService extends Service {
         //    等于「小窗里出现 file:// 链接就能显示本机文件」。
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setUseWideViewPort(true);
-        s.setLoadWithOverviewMode(true);
+        // 🛑 2026-12-13 审计 P1-10：这两项必须和主界面一致，**都关**。
+        //    主界面（MainActivity 第 292-299 行）为这里写过一大段坑：
+        //    开了之后 WebView 会把页面缩放去适应宽度，而前端用 `position:fixed` +
+        //    `getBoundingClientRect()` 算浮层坐标时拿到的是 CSS 像素、实际渲染是缩放后的像素，
+        //    两者一错位，点「更多」菜单就跑到屏幕角落。
+        //    小窗这里是**第二份** WebSettings，当初漏改了 —— 同一件事配两遍就是这个下场。
+        s.setUseWideViewPort(false);
+        s.setLoadWithOverviewMode(false);
         s.setSupportZoom(false);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -259,6 +265,28 @@ public class FloatingService extends Service {
             public void onPageFinished(WebView v, String url) {
                 // 补一次：onPageStarted 可能赶在 document 建好之前，前端也可能已经崩过一轮
                 inject(v, url);
+            }
+
+            /**
+             * 🛑 2026-12-13 审计 P1-4：这里原来没有这个方法。
+             *
+             * 不处理并返回 true 的话，Android 会直接把**整个进程**干掉 ——
+             * 表现就是「打开就闪退」。主界面那份 WebViewClient 早就踩过这个坑并写了
+             * 一大段注释（MainActivity.onRenderProcessGone），但小窗这是**第二份**
+             * WebViewClient，漏了。两个 WebView 还共用同一个渲染进程，一个崩另一个也得兜。
+             *
+             * 返回 true = 「我自己处理了，别杀我进程」。
+             */
+            @Override
+            public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail detail) {
+                android.util.Log.w("DSHSHELL", "小窗 WebView 渲染进程挂了（crash="
+                        + (detail != null && detail.didCrash()) + "），关掉小窗");
+                try {
+                    hidePanel();
+                } catch (Throwable ignored) {
+                    // destroy 一个已经崩掉的 WebView 可能抛，不能再往下炸
+                }
+                return true;
             }
 
             @Override

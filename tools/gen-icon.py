@@ -11,7 +11,11 @@ import os
 
 from PIL import Image, ImageDraw, ImageFont
 
-OUT = r'E:\AI\_assets\AI立绘'
+# 输出目录：项目内的 build/icon-preview（build/ 已在 .gitignore 里）。
+# 不要写死个人机器上的素材路径 —— 这个脚本会随仓库公开，
+# 写死 `E:\AI\_assets\AI立绘` 既泄露目录结构，也让别人 clone 下来直接跑不起来。
+OUT = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'build', 'icon-preview')
 SIZES = [48, 72, 96, 144, 192]
 PREVIEW = 512
 FONT = r'C:\Windows\Fonts\arialbd.ttf'
@@ -84,6 +88,7 @@ def render(size, text='DSH', badge='非官方'):
 
 
 def main():
+    os.makedirs(OUT, exist_ok=True)
     p = os.path.join(OUT, 'icon-dsh-badge.png')
     render(PREVIEW).save(p)
     print('预览:', p)
@@ -92,7 +97,13 @@ def main():
         print('  %dpx ok' % s)
 
     # 对比图：带角标 vs 不带，同时还放几个小尺寸直观对比可读性
-    names = ['icon-dsh-v1-deepblue.png', 'icon-dsh-badge.png']
+    # 「v1 无角标」那张是历史参考图，不是本项目产物 —— 找不到就跳过，
+    # 别为了做对比图去依赖某台机器上的个人素材目录。
+    v1 = os.path.join(OUT, 'icon-dsh-v1-deepblue.png')
+    if not os.path.isfile(v1):
+        print('跳过对比图：没有 %s（可选，把历史无角标图放这就行）' % v1)
+        return
+    names = [v1, p]
     labels = ['v1 无角标', 'v1 + 非官方角标']
     pad = 28
     cell = PREVIEW
@@ -104,7 +115,7 @@ def main():
     dd = ImageDraw.Draw(sheet)
     lab = cn_font(28)
     for i, (n, lb) in enumerate(zip(names, labels)):
-        im = Image.open(os.path.join(OUT, n))
+        im = Image.open(n)   # names 里已经是绝对路径
         x = pad + i * (cell + pad)
         sheet.alpha_composite(im, (x, pad))
         dd.text((x, pad + cell + 12), lb, font=lab, fill=(60, 60, 70, 255))

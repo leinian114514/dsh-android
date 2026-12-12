@@ -79,7 +79,13 @@ public final class PhotoBridge {
      *
      * @return 本次新复制的张数
      */
-    public static int sync(Context ctx, File homeDir) {
+    // 🛑 2026-12-13 审计 P1-7：`sync` 有**两个**并发入口 —— DshRuntime 的启动线程
+    //    和 MainActivity.onActivityResult 线程（用户选完相册目录那一下）。
+    //    而「要不要写」的判据是 `!dst.isFile() || dst.length() == 0`，
+    //    两个线程同时看到「不存在」就会同时往同一个文件里写，得到半截图片；
+    //    `writeList` 也会被两边各覆盖一遍。
+    //    加 synchronized（static 方法 = 类锁）就够：这两个入口都在同一进程里。
+    public static synchronized int sync(Context ctx, File homeDir) {
         Uri tree = savedTree(ctx);
         if (tree == null) return 0;
         File dir = new File(homeDir, DIR_NAME);
@@ -93,8 +99,15 @@ public final class PhotoBridge {
             String rootId = DocumentsContract.getTreeDocumentId(tree);
             copied = collect(ctx.getContentResolver(), tree, rootId, dir, 0, cutoff, out, budget);
         } catch (Throwable t) {
-            Log.w(TAG, "SAF 同步失败: " + t);
-            copied = 0;
+            // 🛑 2026-12-13 审计 P1-8：这里原来只把 copied 置 0，然后照样往下 writeList ——
+            //    于是「遍历失败」会把 photos.json 覆盖成 {"photos":[],"count":0}。
+            //    之前已经复制到 files/home/photos/ 的图片还在，但清单没了，
+            //    DSH 里的 AI 就再也找不到它们（用户会觉得「明明拍给我看过，怎么说没图」）。
+            //    触发场景一点都不极端：用户撤销目录授权 / 目录被删 /
+            //    SAF provider 暂时不可用 / 外部存储正在卸载。
+            //    正确做法：遍历失败就**什么都不写**，保住上一份清单。
+            Log.w(TAG, "SAF 同步失败，保留上一份清单不覆盖: " + t);
+            return 0;
         }
         writeList(homeDir, out, copied, tree.toString());
         Log.i(TAG, "SAF 同步完成：复制 " + copied + " 张，清单 " + out.length() + " 条");
@@ -203,8 +216,20 @@ public final class PhotoBridge {
                     + "只搬最近 30 天、最多 12 张（Android 16 上 targetSdk 28 拿不到 MediaStore，"
                     + "只能靠 SAF 授权一个目录）。要更多就让主人手动发图。");
             File out = new File(homeDir, LIST_NAME);
-            try (Writer w = new OutputStreamWriter(new FileOutputStream(out), StandardCharsets.UTF_8)) {
+            // 🛑 2026-12-13 审计 P1-8：改成「先写 tmp 再原子 rename」。
+            //    直接往 photos.json 上覆盖写，中途失败（进程被杀 / 磁盘满）会留下半截 JSON，
+            //    AI 一 `cat` 就是解析错误 —— 等于清单丢了。
+            //    这也顺带解决并发写：两个线程各写各的 tmp，最后 rename 是原子操作。
+            File tmp = new File(homeDir, LIST_NAME + ".tmp");
+            try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
                 w.write(root.toString(2));
+            }
+            if (!tmp.renameTo(out)) {
+                // 某些文件系统 rename 到已存在的文件会失败，退化成先删再 rename
+                out.delete();
+                if (!tmp.renameTo(out)) {
+                    Log.w(TAG, "photos.json 原子替换失败，清单可能没更新");
+                }
             }
         } catch (Throwable t) {
             Log.w(TAG, "写 photos.json 失败: " + t);

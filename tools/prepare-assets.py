@@ -45,9 +45,12 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 # 资源清单：Release 里的文件名 -> 仓库内的落地路径 + 期望大小（字节，用于校验）
+# ⚠️ 这两个 .bin 的大小在 2026-12-13 repack 后变小了（不是丢内容，是 tar 头洗干净 +
+#    排序后 gzip 压得更好；条目内容和总字节数都核对过，与旧包完全一致）。
+#    以后每次 repack 都要同步更新这里的数字，否则别人克隆下来会被大小校验判死。
 ASSETS = [
-    ('pkg-dsh.bin', 'app/src/main/assets/pkg-dsh.bin', 169859118),
-    ('runtime-lib.bin', 'app/src/main/assets/runtime-lib.bin', 18972421),
+    ('pkg-dsh.bin', 'app/src/main/assets/pkg-dsh.bin', 141745753),
+    ('runtime-lib.bin', 'app/src/main/assets/runtime-lib.bin', 18899983),
     ('libnodebionic.so', 'app/src/main/jniLibs/arm64-v8a/libnodebionic.so', 50993616),
 ]
 

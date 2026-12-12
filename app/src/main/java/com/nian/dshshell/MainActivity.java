@@ -199,9 +199,17 @@ public class MainActivity extends Activity {
             //
             // 记下每一次点击 —— fixPortalPos() 靠它找锚点。
             // 用 window 标记守住，避免重复 addEventListener（capture 阶段，先于 React 的冒泡处理）。
-            + "if(!window.__DSH_TAP_HOOK__){window.__DSH_TAP_HOOK__=1;"
+            + "if(!window.__DSH_TAP_HOOK__){"
             + "try{document.addEventListener('click',function(e){"
-            + "window.__dshTap={el:e.target,t:Date.now()};},true);}catch(e){}}"
+            + "window.__dshTap={el:e.target,t:Date.now()};},true);"
+            // 🛑 2026-12-13 审计 P1-11：旗标必须放在 addEventListener **成功之后**。
+            //    原来是「先置位、再 try」—— document 还没建好时 catch 把异常吞了、
+            //    旗标却已经置了，于是 onPageFinished 那次补注入被守卫直接挡掉，
+            //    `window.__dshTap` 永远不存在，fixPortalPos() 失去最硬的锚点判据
+            //    （只剩 [aria-expanded=true] 兜底，部分弹窗还是会跑偏）。
+            //    这正是下面那段注释里骂过的同一个坑 —— 换了个位置又踩了一次。
+            //    就算不小心多绑一次也无害：`__dshTap` 是覆盖写，不是累积。
+            + "window.__DSH_TAP_HOOK__=1;}catch(e){}}"
             // ⚠️ 这里**不能**加「整个 IIFE 只跑一次」的守卫。
             //    踩过（2026-12-11）：为了防 setInterval 累积，在 IIFE 开头加了
             //    `if(window.__DSH_POLYFILL__)return` —— 结果 onPageStarted 那次注入时
@@ -386,21 +394,27 @@ public class MainActivity extends Activity {
                 //    WebView 拿到的是一坨首页 HTML、cookie 却一条都没有，前端每个 API 都 401。
                 //    放行之后 WebView 自己完成交换，紧接着对 "/" 的那次请求再进来注入 polyfill —— 两全。
                 if (url.contains("token=")) return null;
+                HttpURLConnection c = null;
                 try {
-                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                    c = (HttpURLConnection) new URL(url).openConnection();
                     // 关键：不要压缩，否则拿到的是 gzip 字节流
                     c.setRequestProperty("Accept-Encoding", "identity");
                     c.setConnectTimeout(10000);
                     c.setReadTimeout(15000);
                     int code = c.getResponseCode();
+                    // 🛑 2026-12-13 审计 P1-6：原来这里直接 `return null` 就走了，没 disconnect
+                    //    ⇒ 每个非 200 的主文档请求泄漏一条连接。finally 里统一关。
                     if (code != 200) return null;
-                    InputStream in = c.getInputStream();
-                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-                    in.close();
-                    String html = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                    // 原来 `in.close()` 摆在循环后面，`read()` 一抛异常就跳过它，同样泄漏。
+                    // 改成 try-with-resources。
+                    String html;
+                    try (InputStream in = c.getInputStream()) {
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                        html = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                    }
 
                     String psbar = new String(android.util.Base64.decode(PSBAR_B64, android.util.Base64.DEFAULT), StandardCharsets.UTF_8);
                     String allInject = POLYFILL + "<script>" + psbar + "</script>";
@@ -416,6 +430,14 @@ public class MainActivity extends Activity {
                 } catch (Exception e) {
                     android.util.Log.e("DSHSHELL", "intercept failed: " + e);
                     return null;
+                } finally {
+                    if (c != null) {
+                        try {
+                            c.disconnect();
+                        } catch (Throwable ignored) {
+                            // 已经断了
+                        }
+                    }
                 }
             }
         });
