@@ -108,6 +108,12 @@ python tools/prepare-assets.py --from-release leinian114514/dsh-android v2.5.6
 
 ---
 
+## 相关文档
+
+- [一加 ACE 2（PHK110）救砖 + Root 踩坑记录](docs/oneplus-ace2-root-notes.md) —— 一次把刷坏的机器救回来并装上 Magisk 的实测过程与坑
+
+---
+
 ## 第三方组件
 
 | 组件 | 许可证 | 说明 |
